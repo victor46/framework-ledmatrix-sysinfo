@@ -25,8 +25,10 @@ from ledmatrix_sysinfo.render import (
     STAT_LETTER,
     STAT_SLOTS,
     ascii_frame,
+    ascii_frames,
     normalize_stats,
     render,
+    render_battery,
     self_test,
 )
 
@@ -65,6 +67,7 @@ def load_config() -> dict:
         "flip_x": False,
         "flip_y": False,
         "port": None,
+        "battery_port": None,
         "stats": list(DEFAULT_STATS),
     }
     try:
@@ -164,6 +167,10 @@ def setup_logging() -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Framework 16 LED Matrix system monitor")
     parser.add_argument("--port", help="COM port of the LED matrix. Default: auto-detect")
+    parser.add_argument(
+        "--battery-port",
+        help="COM port of the matrix to give over to the battery, or 'shared' to keep it with the stats",
+    )
     parser.add_argument("--brightness", type=int, help="LED brightness 0-255 for this session")
     parser.add_argument("--flip-x", action="store_true", default=None, help="Mirror left to right")
     parser.add_argument("--flip-y", action="store_true", default=None, help="Flip top to bottom")
@@ -197,6 +204,8 @@ class App:
             self.cfg["flip_y"] = True
         if args.port:
             self.cfg["port"] = args.port
+        if args.battery_port:
+            self.cfg["battery_port"] = None if args.battery_port.lower() == "shared" else args.battery_port.upper()
         self.stop = threading.Event()
         self.sampler = Sampler()
         self.ambient = AmbientLight()
@@ -211,6 +220,7 @@ class App:
         self._force_init = False
         self._mutex = None
         self._shown_status = None
+        self._shown_ports: list[str] = []
 
     def status_text(self) -> str:
         with self._cfg_lock:
@@ -267,6 +277,17 @@ class App:
             self.cfg["brightness"] = level
             self.cfg["auto_brightness"] = False
             save_config(self.cfg)
+        if self.icon is not None:
+            try:
+                self.icon.update_menu()
+            except Exception:
+                pass
+
+    def _set_battery_port(self, port: str | None) -> None:
+        with self._cfg_lock:
+            self.cfg["battery_port"] = port
+            save_config(self.cfg)
+        log.info("battery display: %s", port or "shared")
         if self.icon is not None:
             try:
                 self.icon.update_menu()
@@ -349,17 +370,18 @@ class App:
             flip_x = bool(self.cfg.get("flip_x"))
             flip_y = bool(self.cfg.get("flip_y"))
             stats = normalize_stats(self.cfg.get("stats"))
+            battery_port = self.cfg.get("battery_port")
         if auto:
             auto_level = self.ambient.matrix_level()
             if auto_level is not None:
                 brightness = auto_level
-        fb = render(snap, now, "", stats)
         with self._snap_lock:
             self.snap = snap
 
         if self.power.check_and_clear_wake():
             self._force_init = True
 
+        ports: list[str] = []
         if not self.args.no_device:
             self.devices.ensure()
             if self.devices.status != self._shown_status:
@@ -368,6 +390,21 @@ class App:
                     log.info("LED matrix not found. Seat the module, then run: py -3 sysinfo.pyw --list-ports")
                 else:
                     log.info(self.devices.status)
+            ports = self.devices.ports
+            if ports != self._shown_ports:
+                self._shown_ports = list(ports)
+                if self.icon is not None:
+                    try:
+                        self.icon.update_menu()
+                    except Exception:
+                        pass
+
+        # Without a device the preview pretends the battery matrix is attached.
+        battery_page = bool(battery_port) and (battery_port in ports or self.args.no_device)
+        fb = render(snap, now, "", stats, show_battery=not battery_page)
+        bat_fb = render_battery(snap, now) if battery_page else None
+
+        if not self.args.no_device:
             if self.devices.devices:
                 if self.devices.just_connected or self._force_init or self._brightness_applied != brightness:
                     self.devices.set_brightness(brightness)
@@ -378,15 +415,24 @@ class App:
                     if auto and self.ambient.lux is not None:
                         detail += f" from {self.ambient.lux:.0f} lux"
                     log.info("%s, %s", self.devices.status, detail)
-                self.devices.draw(fb, flip_x=flip_x, flip_y=flip_y)
+                per_port = {battery_port: bat_fb} if bat_fb is not None else None
+                self.devices.draw(fb, flip_x=flip_x, flip_y=flip_y, per_port=per_port)
 
         if self.preview is not None and getattr(self.preview, "alive", False):
             labels = [
                 (STAT_LETTER[key], text_y, bar_y)
                 for key, (text_y, bar_y) in zip(stats, STAT_SLOTS)
             ]
-            labels.append(("BAT", BAT_Y, BAT_Y + 2))
-            self.preview.update(fb, self.status_text(), labels)
+            if bat_fb is None:
+                labels.append(("BAT", BAT_Y, BAT_Y + 2))
+                panels = [(", ".join(ports), fb, labels)]
+            else:
+                others = [p for p in ports if p != battery_port]
+                panels = []
+                if others or self.args.no_device:
+                    panels.append((", ".join(others) or "Stats", fb, labels))
+                panels.append((f"{battery_port} battery", bat_fb, []))
+            self.preview.update(panels, self.status_text())
 
         if self.icon is not None:
             try:
@@ -443,6 +489,35 @@ class App:
                 )
             )
 
+        def battery_items():
+            with self._cfg_lock:
+                current = self.cfg.get("battery_port")
+            connected = [] if self.args.no_device else self.devices.ports
+            choices = list(connected)
+            if current and current not in choices:
+                choices.append(current)
+            items = [
+                pystray.MenuItem(
+                    "With the stats",
+                    lambda _icon, _item: self._set_battery_port(None),
+                    checked=lambda _item: not self.cfg.get("battery_port"),
+                    radio=True,
+                )
+            ]
+            for port in sorted(choices):
+                label = f"Whole matrix on {port}"
+                if port not in connected:
+                    label += " (not connected)"
+                items.append(
+                    pystray.MenuItem(
+                        label,
+                        lambda _icon, _item, port=port: self._set_battery_port(port),
+                        checked=lambda _item, port=port: self.cfg.get("battery_port") == port,
+                        radio=True,
+                    )
+                )
+            return items
+
         row_names = ("Top", "Middle", "Bottom")
         menu = pystray.Menu(
             pystray.MenuItem(lambda _item: self.status_text()[:120], None, enabled=False),
@@ -456,6 +531,7 @@ class App:
                     )
                 ),
             ),
+            pystray.MenuItem("Battery", pystray.Menu(battery_items)),
             pystray.MenuItem(
                 "Brightness",
                 pystray.Menu(
@@ -538,6 +614,8 @@ class App:
         log.info("Framework LED Matrix sysinfo %s", __version__)
         log.info("power notifications: %s", regs or "none")
         log.info("rows: three chosen stats, battery, then the clock")
+        if self.cfg.get("battery_port"):
+            log.info("battery gets the whole matrix on %s when it is connected", self.cfg["battery_port"])
         self.worker = threading.Thread(target=self.loop, name="matrix", daemon=False)
         self.worker.start()
         if self.args.preview:
@@ -604,9 +682,16 @@ def _print_dump(args: argparse.Namespace) -> int:
             snap = sampler.sample(time.monotonic())
         finally:
             sampler.close()
-    stats = normalize_stats(load_config().get("stats"))
-    fb = render(snap, time.monotonic(), "", stats)
-    print(ascii_frame(fb))
+    cfg = load_config()
+    if args.battery_port:
+        cfg["battery_port"] = None if args.battery_port.lower() == "shared" else args.battery_port.upper()
+    stats = normalize_stats(cfg.get("stats"))
+    now = time.monotonic()
+    if cfg.get("battery_port"):
+        fb = render(snap, now, "", stats, show_battery=False)
+        print(ascii_frames([fb, render_battery(snap, now)]))
+    else:
+        print(ascii_frame(render(snap, now, "", stats)))
     print()
     bat = "n/a" if snap.battery_percent is None else f"{snap.battery_percent:.0f}%"
     parts = [_stat_phrase(snap, key) for key in stats]

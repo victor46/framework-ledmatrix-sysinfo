@@ -17,6 +17,13 @@ is the seconds hand.
     rows 21-25   hours
     rows 27-31   minutes
     row  33      seconds
+
+When one matrix is given over to the battery, render() leaves rows 15-17
+blank and render_battery() draws that matrix:
+
+    row   0      battery terminal
+    rows  1-26   battery outline, filled from the bottom with the charge
+    rows 29-33   charge as a number
 """
 
 from __future__ import annotations
@@ -39,6 +46,15 @@ BAT_Y = 15
 HH_Y = 21
 MM_Y = 27
 TICK_Y = 33
+
+# Full-matrix battery page.
+CELL_TOP = 1
+CELL_BOTTOM = 26
+CELL_FILL_TOP = CELL_TOP + 2
+CELL_FILL_BOTTOM = CELL_BOTTOM - 2
+CELL_FILL_X0 = 2
+CELL_FILL_X1 = WIDTH - 3
+BAT_TEXT_Y = 29
 
 # Three fixed rows. The letter in each row comes from the user's choice.
 STAT_SLOTS = (
@@ -239,6 +255,7 @@ def render(
     now: float,
     selected: str,
     stats: tuple[str, ...] | list[str] | None = None,
+    show_battery: bool = True,
 ) -> list[list[int]]:
     fb = blank()
     chosen = normalize_stats(DEFAULT_STATS if stats is None else stats)
@@ -246,23 +263,71 @@ def render(
         draw_text(fb, STAT_LETTER[key], text_y)
         _paint_rows(fb, bar_y, 1, _levels(stat_percent(snap, key), key == selected))
 
-    mode = snap.battery_mode()
-    active = selected == "bat"
-    level = _levels(0.0 if snap.battery_percent is None else snap.battery_percent, active)
-    _paint_rows(fb, BAT_Y, 1, level)
-    _paint_rows(fb, BAT_Y + 2, 1, level)
-    if mode == "charging":
-        _animate_row(fb, BAT_Y + 1, now, 1, active)
-    elif mode == "discharging":
-        _animate_row(fb, BAT_Y + 1, now, -1, active)
-    else:
-        for x in range(1, WIDTH - 1):
-            fb[x][BAT_Y + 1] = level[x]
-        fb[0][BAT_Y + 1] = FILL
-        fb[WIDTH - 1][BAT_Y + 1] = FILL
+    if show_battery:
+        mode = snap.battery_mode()
+        active = selected == "bat"
+        level = _levels(0.0 if snap.battery_percent is None else snap.battery_percent, active)
+        _paint_rows(fb, BAT_Y, 1, level)
+        _paint_rows(fb, BAT_Y + 2, 1, level)
+        if mode == "charging":
+            _animate_row(fb, BAT_Y + 1, now, 1, active)
+        elif mode == "discharging":
+            _animate_row(fb, BAT_Y + 1, now, -1, active)
+        else:
+            for x in range(1, WIDTH - 1):
+                fb[x][BAT_Y + 1] = level[x]
+            fb[0][BAT_Y + 1] = FILL
+            fb[WIDTH - 1][BAT_Y + 1] = FILL
 
     local = time.localtime()
     _paint_clock(fb, local.tm_hour, local.tm_min, local.tm_sec)
+    return fb
+
+
+def render_battery(snap: Snapshot, now: float) -> list[list[int]]:
+    """A whole matrix for the battery: a tall cell filled to the charge, the percent below.
+
+    While charging, a dim line climbs through the charge. While the battery is
+    in use, it falls.
+    """
+    fb = blank()
+    for x in range(3, WIDTH - 3):
+        fb[x][CELL_TOP - 1] = FILL
+    for x in range(WIDTH):
+        fb[x][CELL_TOP] = FILL
+        fb[x][CELL_BOTTOM] = FILL
+    for y in range(CELL_TOP, CELL_BOTTOM + 1):
+        fb[0][y] = FILL
+        fb[WIDTH - 1][y] = FILL
+
+    pct = snap.battery_percent
+    rows = CELL_FILL_BOTTOM - CELL_FILL_TOP + 1
+    exact = 0.0 if pct is None else max(0.0, min(100.0, pct)) / 100.0 * rows
+    full = int(exact)
+    frac = exact - full
+    for i in range(rows):
+        y = CELL_FILL_BOTTOM - i
+        if i < full:
+            level = FILL
+        elif i == full and frac > 0.001:
+            level = int(TRACK + frac * (FILL - TRACK))
+        else:
+            continue
+        for x in range(CELL_FILL_X0, CELL_FILL_X1 + 1):
+            fb[x][y] = level
+
+    mode = snap.battery_mode()
+    if full >= 2 and mode in ("charging", "discharging"):
+        step = int(now) % full
+        i = step if mode == "charging" else full - 1 - step
+        for x in range(CELL_FILL_X0, CELL_FILL_X1 + 1):
+            fb[x][CELL_FILL_BOTTOM - i] = TRACK_ACTIVE
+
+    if pct is None:
+        text = "--"
+    else:
+        text = str(max(0, min(100, int(round(pct)))))
+    draw_text(fb, text, BAT_TEXT_Y, font=FONT5, gap=1 if len(text) < 3 else 0)
     return fb
 
 
@@ -272,9 +337,10 @@ def render_at(
     selected: str,
     clock: tuple[int, int, int],
     stats: tuple[str, ...] | list[str] | None = None,
+    show_battery: bool = True,
 ) -> list[list[int]]:
     """Render with an explicit clock, so tests don't depend on the wall clock."""
-    fb = render(snap, now, selected, stats)
+    fb = render(snap, now, selected, stats, show_battery)
     _paint_clock(fb, clock[0], clock[1], clock[2])
     return fb
 
@@ -289,6 +355,12 @@ def ascii_frame(fb: list[list[int]]) -> str:
             chars.append(ramp[min(len(ramp) - 1, level * len(ramp) // 256)])
         lines.append("".join(chars))
     return "\n".join(lines)
+
+
+def ascii_frames(frames: list[list[list[int]]], gap: str = "   ") -> str:
+    """Several frames side by side."""
+    columns = [ascii_frame(fb).split("\n") for fb in frames]
+    return "\n".join(gap.join(parts) for parts in zip(*columns))
 
 
 def selected_key(now: float, dwell: float, pinned: str | None) -> str:
@@ -360,6 +432,28 @@ def self_test() -> None:
     assert picked[5][MEM_TEXT] == FILL
     assert all(picked[x][MEM_BAR] == TRACK for x in range(WIDTH))
     assert all(picked[x][GPU_BAR] == FILL for x in range(WIDTH))
+
+    no_bat = render_at(draining, 0.0, "", (1, 2, 0), show_battery=False)
+    assert all(no_bat[x][y] == 0 for x in range(WIDTH) for y in range(BAT_Y, BAT_Y + 3))
+    assert no_bat[0][TICK_Y] == FILL
+
+    half = render_battery(Snapshot(battery_percent=50, battery_plugged=True, battery_charging=False), 0.0)
+    assert half[0][CELL_TOP] == FILL and half[WIDTH - 1][CELL_BOTTOM] == FILL
+    assert half[4][CELL_TOP - 1] == FILL and half[0][CELL_TOP - 1] == 0
+    assert half[4][CELL_FILL_BOTTOM] == FILL
+    assert half[4][CELL_FILL_TOP] == 0
+    assert half[1][CELL_FILL_BOTTOM] == 0
+    assert any(half[x][BAT_TEXT_Y] for x in range(WIDTH))
+    assert all(half[x][CELL_BOTTOM + 1] == 0 for x in range(WIDTH))
+    top = render_battery(Snapshot(battery_percent=100, battery_plugged=True, battery_charging=False), 0.0)
+    assert top[4][CELL_FILL_TOP] == FILL
+    assert all(top[x][BAT_TEXT_Y] == FILL for x in (1, 3, 4, 5, 6, 7, 8))
+    up_a = render_battery(charging, 0.0)
+    up_b = render_battery(charging, 1.0)
+    assert up_a[4][CELL_FILL_BOTTOM] == TRACK_ACTIVE
+    assert up_b[4][CELL_FILL_BOTTOM - 1] == TRACK_ACTIVE
+    unknown = render_battery(Snapshot(), 0.0)
+    assert unknown[4][CELL_FILL_BOTTOM] == 0
 
     for y in range(HEIGHT):
         for x in range(WIDTH):

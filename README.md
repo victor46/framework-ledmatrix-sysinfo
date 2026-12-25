@@ -68,6 +68,7 @@ If another program already has the COM port open, this app cannot draw until tha
 Right-click the tray icon. The top line is the three stats you picked, plus the battery. Hovering the icon shows the same line.
 
 - **Stats** chooses the three letters. **Top**, **Middle**, and **Bottom** each list CPU, Memory, GPU, Network, and SSD. Picking a stat that is already on another row swaps the two rows.
+- **Battery** chooses where the battery goes. **With the stats** is the three-line bar shown above, on every matrix. **Whole matrix on COMx** gives that matrix over to the battery, and the battery rows are removed from the other matrix. See [Two matrices](#two-matrices).
 - **Brightness** follows the room by default, using the same ambient-light steps as the power button. Pick Dim, Low, Medium, High, or Max to hold one level instead.
 - **Flip vertical** and **Flip horizontal** turn the picture if it is upside down or mirrored on your module.
 - **Start with Windows** adds a launcher to your user Startup folder. It starts with no console window.
@@ -77,6 +78,28 @@ Right-click the tray icon. The top line is the three stats you picked, plus the 
 While the laptop sleeps or the lid is closed, the app clears the matrix and tells it to sleep. That keeps the module from falling back to its built-in animation when USB power-cycles during Modern Standby. It redraws after wake.
 
 Settings are saved in `%APPDATA%\framework-ledmatrix-sysinfo\config.json`. A log is written beside it as `sysinfo.log`.
+
+## Two matrices
+
+The app drives one or two LED Matrix modules. By default both show the same picture.
+
+To give one module over to the battery, open the tray menu, choose **Battery**, then **Whole matrix on COMx** for that module. That module shows a tall battery that fills from the bottom with the charge, and the percent as large digits along the bottom. A dim line climbs through the charge while charging and falls while the battery is in use. The other module keeps the stats and the clock, with the battery rows left blank.
+
+```
+ ###          battery terminal
+#########
+#       #
+# ##### #     fill rises with the charge
+# ##### #
+# ##### #
+#########
+
+ ## ###       percent
+```
+
+If the module you picked is unplugged, the battery goes back to sharing the other module until it returns. If only the module you picked is attached, it shows just the battery. When the wrong module gets the battery, choose the other COM port in the menu.
+
+From the command line, `--battery-port COM5` picks the battery module for the session, and `--battery-port shared` puts the battery back with the stats. To try the layout without hardware, run `py -3 sysinfo.pyw --no-device --demo --preview --battery-port COM9`.
 
 ## If the clock is at the top
 
@@ -88,4 +111,4 @@ To target one module when more than one is plugged in:
 py -3 sysinfo.pyw --port COM5
 ```
 
-Both modules get the same picture when the port is left on auto.
+Both modules get the same picture when the port is left on auto, unless one is set as the battery module.

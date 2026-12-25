@@ -147,7 +147,10 @@ class MatrixDevice:
 
 
 class DeviceManager:
-    """Keeps every attached matrix showing the same frame. Reconnects on failure."""
+    """Drives every attached matrix. Reconnects on failure.
+
+    Each matrix shows the shared frame unless draw() is given a frame for its port.
+    """
 
     def __init__(self, preferred_port: str | None = None):
         self.preferred_port = preferred_port
@@ -236,11 +239,22 @@ class DeviceManager:
             if dev in self.devices:
                 self.devices.remove(dev)
 
-    def draw(self, fb: list[list[int]], flip_x: bool, flip_y: bool) -> None:
+    @property
+    def ports(self) -> list[str]:
+        return [d.port for d in self.devices if d.connected]
+
+    def draw(
+        self,
+        fb: list[list[int]],
+        flip_x: bool,
+        flip_y: bool,
+        per_port: dict[str, list[list[int]]] | None = None,
+    ) -> None:
         dead: list[MatrixDevice] = []
         for dev in self.devices:
+            frame = (per_port or {}).get(dev.port, fb)
             try:
-                dev.draw(fb, flip_x=flip_x, flip_y=flip_y)
+                dev.draw(frame, flip_x=flip_x, flip_y=flip_y)
             except Exception:
                 log.exception("draw failed on %s", dev.port)
                 dead.append(dev)
