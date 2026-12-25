@@ -489,6 +489,18 @@ class App:
                 )
             )
 
+        def battery_action(port):
+            def inner(_icon, _item):
+                self._set_battery_port(port)
+
+            return inner
+
+        def battery_checked(port):
+            def inner(_item):
+                return self.cfg.get("battery_port") == port
+
+            return inner
+
         def battery_items():
             with self._cfg_lock:
                 current = self.cfg.get("battery_port")
@@ -511,8 +523,8 @@ class App:
                 items.append(
                     pystray.MenuItem(
                         label,
-                        lambda _icon, _item, port=port: self._set_battery_port(port),
-                        checked=lambda _item, port=port: self.cfg.get("battery_port") == port,
+                        battery_action(port),
+                        checked=battery_checked(port),
                         radio=True,
                     )
                 )
